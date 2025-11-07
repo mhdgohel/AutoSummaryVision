@@ -112,9 +112,8 @@ class EyeTracker:
         
         # Invert ONLY X axis (fix the mirroring issue)
         gaze_x = 1.0 - gaze_x
-        gaze_y = 1.0 - gaze_y 
+        gaze_y = 1.0 - gaze_y  # This line is UNCHANGED from your file.
         
-        # *** FIX ***
         # All scaling and clamping is REMOVED from this class.
         # It will be handled by the main app *after* calibration.
         
@@ -147,11 +146,23 @@ class PDFEyeTrackingApp:
         self.gaze_trail = deque(maxlen=20)
         
         # Smoothing buffer for stable pointer
-        self.gaze_smoothing_buffer = deque(maxlen=30)  # Average last 10 readings
+        self.gaze_smoothing_buffer = deque(maxlen=30)  # UNCHANGED per request
         
         # Threading
         self.tracking_thread = None
-        self.raw_gaze_point = None # *** FIX: For sharing data between threads
+        self.raw_gaze_point = None
+        
+        # --- NEW VARIABLES for Dwell Detection ---
+        self.dwell_start_time = None
+        self.last_dwell_position = None
+        self.dwell_threshold_distance = 30  # Max pixels gaze can move
+        self.dwell_threshold_time = 2.0   # Seconds to hold gaze
+        self.clear_text_timer = None      # Timer to clear the text box
+
+        # PDF rendering info
+        self.display_ratio = 1.0  # Scale ratio of PDF to canvas
+        self.pdf_zoom = 2         # Zoom level used for rendering
+        # --- END OF NEW VARIABLES ---
         
         # Calibration
         self.is_calibrated = False
@@ -160,7 +171,7 @@ class PDFEyeTrackingApp:
         self.gaze_scale_x = 1.0
         self.gaze_scale_y = 1.0
         
-        # *** FIX: New variables for non-blocking calibration
+        # New variables for non-blocking calibration
         self.calibration_step = 0
         self.calibration_samples = []
         self.calibration_data = []
@@ -184,7 +195,6 @@ class PDFEyeTrackingApp:
         
     def setup_ui(self):
         """Setup the user interface"""
-        # ... (This function is unchanged, same as before) ...
         # Control Panel
         control_frame = tk.Frame(self.root, bg="#2c3e50", height=60)
         control_frame.pack(side=tk.TOP, fill=tk.X)
@@ -249,7 +259,6 @@ class PDFEyeTrackingApp:
         
         # Bind scroll events
         self.pdf_canvas.bind("<Configure>", self.on_canvas_configure)
-        # Only bind mousewheel to the canvas, not all widgets
         self.pdf_canvas.bind("<MouseWheel>", self.on_mousewheel)  # Windows/Mac
         self.pdf_canvas.bind("<Button-4>", self.on_mousewheel)    # Linux scroll up
         self.pdf_canvas.bind("<Button-5>", self.on_mousewheel)    # Linux scroll down
@@ -275,18 +284,23 @@ class PDFEyeTrackingApp:
         right_frame.pack(side=tk.RIGHT, fill=tk.Y, padx=5, pady=5)
         right_frame.pack_propagate(False)
         
-        tk.Label(right_frame, text="📊 Tracking Stats", font=("Arial", 12, "bold"),
+        tk.Label(right_frame, text="Gaze Information", font=("Arial", 12, "bold"),
                 bg="#ecf0f1").pack(pady=5)
         
-        # Statistics
-        stats_frame = tk.LabelFrame(right_frame, text="Live Statistics",
+        # --- REMOVED Statistics Panel ---
+        
+        # --- MODIFIED Hovered Text Box ---
+        # This now expands to fill the space
+        hover_frame = tk.LabelFrame(right_frame, text="Selected Text (from gaze)",
                                     font=("Arial", 10, "bold"), bg="#ecf0f1")
-        stats_frame.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
+        hover_frame.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
         
-        self.stats_text = tk.Text(stats_frame, height=25, width=35, bg="white",
-                                  font=("Courier", 9), wrap=tk.WORD, fg="black")
-        self.stats_text.pack(padx=5, pady=5, fill=tk.BOTH, expand=True)
-        
+        self.hover_text = tk.Text(hover_frame, bg="white",
+                                  font=("Arial", 10), wrap=tk.WORD, fg="black",
+                                  relief=tk.SUNKEN, borderwidth=1)
+        self.hover_text.pack(padx=5, pady=5, fill=tk.BOTH, expand=True)
+        # --- END OF MODIFICATION ---
+
         # Pointer settings
         settings_frame = tk.LabelFrame(right_frame, text="Pointer Settings",
                                       font=("Arial", 10, "bold"), bg="#ecf0f1")
@@ -302,15 +316,13 @@ class PDFEyeTrackingApp:
         tk.Checkbutton(settings_frame, text="Show Trail Effect", variable=self.trail_var,
                       bg="#ecf0f1", command=self.toggle_trail).pack(pady=5)
         
-        self.update_stats()
+        # --- REMOVED call to self.update_stats() ---
         
     def on_scrollbar(self, *args):
-        # ... (This function is unchanged) ...
         self.pdf_canvas.yview(*args)
         self.update_scroll_offset()
         
     def on_mousewheel(self, event):
-        # ... (This function is unchanged) ...
         if event.widget == self.pdf_canvas or self.pdf_canvas.winfo_containing(event.x_root, event.y_root) == self.pdf_canvas:
             if event.num == 5 or event.delta < 0:  # Scroll down
                 self.pdf_canvas.yview_scroll(1, "units")
@@ -320,16 +332,13 @@ class PDFEyeTrackingApp:
         return "break"
         
     def on_canvas_configure(self, event):
-        # ... (This function is unchanged) ...
         self.update_scroll_offset()
         
     def on_pdf_resize(self, event):
-        # ... (This function is unchanged) ...
         if self.pdf_document and self.pdf_image_width != event.width:
              self.display_pdf_page()
         
     def update_scroll_offset(self):
-        # ... (This function is unchanged) ...
         scroll_region = self.pdf_canvas.cget("scrollregion").split()
         if scroll_region and len(scroll_region) == 4:
             total_height = float(scroll_region[3])
@@ -342,7 +351,6 @@ class PDFEyeTrackingApp:
             self.scroll_offset_y = 0
     
     def load_pdf(self):
-        # ... (This function is unchanged) ...
         filepath = filedialog.askopenfilename(
             title="Select PDF File",
             filetypes=[("PDF files", "*.pdf"), ("All files", "*.*")]
@@ -365,15 +373,18 @@ class PDFEyeTrackingApp:
             messagebox.showerror("Error", f"Failed to load PDF: {str(e)}")
     
     def display_pdf_page(self):
-        # ... (This function is unchanged) ...
         if not self.pdf_document:
             return
             
         page = self.pdf_document[self.current_page]
         
-        zoom = 2
+        # --- Use the variable from __init__ ---
+        zoom = self.pdf_zoom
         mat = fitz.Matrix(zoom, zoom)
         pix = page.get_pixmap(matrix=mat)
+        
+        # --- Store original pixmap width before resizing ---
+        pix_width = pix.width
         
         img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
         
@@ -382,6 +393,10 @@ class PDFEyeTrackingApp:
             canvas_width = 800
             
         ratio = canvas_width / img.width
+        
+        # --- SAVE THE DISPLAY RATIO ---
+        self.display_ratio = canvas_width / pix_width # Save the ratio
+        
         new_height = int(img.height * ratio)
         img = img.resize((canvas_width, new_height), Image.Resampling.LANCZOS)
         
@@ -399,19 +414,16 @@ class PDFEyeTrackingApp:
         self.page_label.config(text=f"Page: {self.current_page + 1} / {self.total_pages}")
         
     def previous_page(self):
-        # ... (This function is unchanged) ...
         if self.pdf_document and self.current_page > 0:
             self.current_page -= 1
             self.display_pdf_page()
             
     def next_page(self):
-        # ... (This function is unchanged) ...
         if self.pdf_document and self.current_page < self.total_pages - 1:
             self.current_page += 1
             self.display_pdf_page()
     
     def start_tracking(self):
-        # ... (This function is unchanged) ...
         if self.is_tracking:
             messagebox.showinfo("Info", "Tracking is already active")
             return
@@ -435,7 +447,6 @@ class PDFEyeTrackingApp:
         self.update_gaze_pointer()
         
     def stop_tracking(self):
-        # ... (This function is unchanged) ...
         self.is_tracking = False
         
         if self.camera:
@@ -458,7 +469,6 @@ class PDFEyeTrackingApp:
             gaze_point = self.eye_tracker.get_eye_position(frame)
             
             if gaze_point:
-                # *** FIX: Store raw gaze for calibration thread to read
                 self.raw_gaze_point = gaze_point
                 
                 # Apply calibration
@@ -473,7 +483,7 @@ class PDFEyeTrackingApp:
                 adjusted_x = max(0, min(1, adjusted_x))
                 adjusted_y = max(0, min(1, adjusted_y))
                 
-                # Add to smoothing buffer
+                # Add to smoothing buffer (UNCHANGED per request)
                 self.gaze_smoothing_buffer.append((adjusted_x, adjusted_y))
                 
                 # Apply smoothing by averaging buffer
@@ -497,9 +507,42 @@ class PDFEyeTrackingApp:
                 
                 # Store absolute position for heatmap
                 self.heatmap_data.append((pdf_x, pdf_y, self.current_page))
+                
+                # --- NEW DWELL DETECTION LOGIC ---
+                if self.current_gaze_point:
+                    if self.last_dwell_position is None:
+                        # Start tracking a new potential dwell
+                        self.last_dwell_position = self.current_gaze_point
+                        self.dwell_start_time = time.time()
+                    else:
+                        # Calculate distance from last dwell start position
+                        dist_x = self.current_gaze_point[0] - self.last_dwell_position[0]
+                        dist_y = self.current_gaze_point[1] - self.last_dwell_position[1]
+                        distance = (dist_x**2 + dist_y**2)**0.5
+                        
+                        if distance < self.dwell_threshold_distance:
+                            # Gaze is still inside the dwell radius
+                            if (time.time() - self.dwell_start_time) > self.dwell_threshold_time:
+                                # DWELL DETECTED!
+                                # Schedule the text extraction on the main thread
+                                self.root.after(0, self.handle_dwell_detection, self.current_gaze_point)
+                                
+                                # Reset dwell to prevent rapid re-triggering
+                                self.last_dwell_position = None
+                                self.dwell_start_time = None
+                        else:
+                            # Gaze moved out of radius, reset
+                            self.last_dwell_position = self.current_gaze_point
+                            self.dwell_start_time = time.time()
+                # --- END OF DWELL DETECTION LOGIC ---
+
             else:
-                self.raw_gaze_point = None # *** FIX
+                self.raw_gaze_point = None
                 self.current_gaze_point = None
+                
+                # --- ADDED: No gaze, reset dwell ---
+                self.last_dwell_position = None
+                self.dwell_start_time = None
                 
             time.sleep(0.01) # Sleep for 10ms (100 FPS cap)
     
@@ -560,75 +603,90 @@ class PDFEyeTrackingApp:
                 self.pdf_canvas.create_line(x, y+r, x, y+r+10, fill="red", width=2, 
                                            tags="gaze_pointer")
 
-        # *** FIX: Ensure pointer is always on top of the PDF image
+        # Ensure pointer is always on top of the PDF image
         self.pdf_canvas.tag_raise("gaze_pointer")
         
-        # Update stats
-        self.update_stats()
+        # --- REMOVED call to self.update_stats() ---
         
         # Schedule next update
         if self.is_tracking:
             self.root.after(33, self.update_gaze_pointer) # ~30 FPS UI refresh
     
-    def update_stats(self):
-        # ... (This function is unchanged) ...
-        self.stats_text.delete(1.0, tk.END)
-        
-        stats = f"""
-═══════════════════════════════
-    TRACKING STATISTICS
-═══════════════════════════════
-
-Status: {'🟢 ACTIVE' if self.is_tracking else '🔴 INACTIVE'}
-Calibrated: {'✓ Yes' if self.is_calibrated else '✗ No'}
-
-Current Page: {self.current_page + 1} / {self.total_pages}
-Scroll Position: {self.scroll_offset_y} px
-
-Gaze Points: {len(self.gaze_history)}
-Heatmap Data: {len(self.heatmap_data)}
-
-"""
-        
-        if self.current_gaze_point:
-            x, y = self.current_gaze_point
-            visible_y = y - self.scroll_offset_y
-            stats += f"\n📍 Current Gaze:\n   X: {x} px\n   Y: {y} px (abs)\n   Y: {visible_y} px (visible)\n"
-            
-        if self.is_calibrated:
-            stats += f"\n📊 Calibration:\n"
-            stats += f"   Center X: {self.gaze_center_x:.2f}\n"
-            stats += f"   Center Y: {self.gaze_center_y:.2f}\n"
-            stats += f"   Scale X: {self.gaze_scale_x:.2f}\n"
-            stats += f"   Scale Y: {self.gaze_scale_y:.2f}\n"
-
-        stats += f"\n{'─' * 30}\n"
-        stats += "\n💡 TIPS:\n"
-        stats += "• Click 'Calibrate'\n  for accuracy!\n"
-        stats += "• Keep head still,\n  move only your EYES."
-            
-        self.stats_text.insert(1.0, stats)
+    # --- ENTIRE update_stats FUNCTION REMOVED ---
     
     def toggle_pointer(self):
-        # ... (This function is unchanged) ...
         self.show_pointer = not self.show_pointer
         status = "ON" if self.show_pointer else "OFF"
         color = "#27ae60" if self.show_pointer else "#e74c3c"
         self.pointer_btn.config(text=f"👆 Pointer: {status}", bg=color)
     
     def toggle_trail(self):
-        # ... (This function is unchanged) ...
         self.show_trail = self.trail_var.get()
         if not self.show_trail:
             self.gaze_trail.clear()
     
     def update_pointer_size(self, value):
-        # ... (This function is unchanged) ...
         self.pointer_size = int(value)
     
-    #
-    # *** FIX: CALIBRATION LOGIC REWRITTEN ***
-    #
+    # --- NEW Dwell Detection Handler Function ---
+    
+    def handle_dwell_detection(self, gaze_point):
+        """Finds and displays text at the gaze point after a dwell."""
+        
+        # Don't do anything if we don't have a valid ratio or doc
+        if not self.pdf_document or self.display_ratio == 0:
+            return
+            
+        pdf_x, pdf_y = gaze_point
+        
+        try:
+            # 1. Convert from scaled image coordinates to pixmap coordinates
+            # (pdf_x, pdf_y) are absolute coordinates on the scaled image
+            pix_x = pdf_x / self.display_ratio
+            pix_y = pdf_y / self.display_ratio
+            
+            # 2. Convert from pixmap coordinates to original PDF page coordinates
+            page_x = pix_x / self.pdf_zoom
+            page_y = pix_y / self.pdf_zoom
+            
+            point = fitz.Point(page_x, page_y)
+            
+            # 3. Get the current page and find the text
+            page = self.pdf_document[self.current_page]
+            blocks = page.get_text("blocks") # Get text blocks
+            
+            found_text = "No text found at this position."
+            for (x0, y0, x1, y1, text, _, _) in blocks:
+                r = fitz.Rect(x0, y0, x1, y1)
+                if point in r: # Check if the gaze point is inside this block's box
+                    found_text = text
+                    break # Found the first matching block
+                    
+            # 4. Display the text in the new text box
+            self.hover_text.delete(1.0, tk.END)
+            self.hover_text.insert(1.0, found_text.strip())
+            
+            # 5. Cancel any previous timer to clear the text
+            if self.clear_text_timer:
+                self.root.after_cancel(self.clear_text_timer)
+                
+            # 6. Schedule a new timer to clear the text in 15 seconds
+            self.clear_text_timer = self.root.after(15000, self.clear_selected_text)
+            
+        except Exception as e:
+            print(f"Error during dwell detection: {e}")
+
+    # --- NEW Function to clear the text box ---
+    
+    def clear_selected_text(self):
+        """Clears the selected text box."""
+        self.hover_text.delete(1.0, tk.END)
+        self.clear_text_timer = None
+
+    # --- END OF NEW FUNCTIONS ---
+
+    
+    # --- CALIBRATION LOGIC ---
     
     def calibrate(self):
         """Starts the non-blocking calibration process."""
@@ -761,8 +819,8 @@ Click OK to start."""
         
         messagebox.showinfo("Success", 
             f"Calibration complete!\n\n"
-            f"Offset X: {self.gaze_offset_x:.3f}\n"
-            f"Offset Y: {self.gaze_offset_y:.3f}\n"
+            f"Center X: {self.gaze_center_x:.3f}\n"  # <-- STABILITY FIX
+            f"Center Y: {self.gaze_center_y:.3f}\n"  # <-- STABILITY FIX
             f"Scale X: {self.gaze_scale_x:.3f}\n"
             f"Scale Y: {self.gaze_scale_y:.3f}\n\n"
             f"The gaze pointer should now track your pupils accurately!")
@@ -772,7 +830,6 @@ Click OK to start."""
     #
 
     def show_heatmap(self):
-        # ... (This function is unchanged, but should work better) ...
         if not self.heatmap_data:
             messagebox.showinfo("Info", "No gaze data collected yet.\n\nStart tracking first!")
             return
@@ -822,7 +879,6 @@ Click OK to start."""
             messagebox.showinfo("Info", "Heatmap could not be generated.")
     
     def export_data(self):
-        # ... (This function is unchanged) ...
         if not self.heatmap_data:
             messagebox.showinfo("Info", "No data to export")
             return
@@ -851,14 +907,12 @@ Click OK to start."""
             messagebox.showerror("Error", f"Export failed: {str(e)}")
     
     def cleanup(self):
-        # ... (This function is unchanged) ...
         self.stop_tracking()
         if self.pdf_document:
             self.pdf_document.close()
 
 
 def main():
-    # ... (This function is unchanged) ...
     root = tk.Tk()
     app = PDFEyeTrackingApp(root)
     
