@@ -3,11 +3,14 @@ PDF Eye Tracking Application
 A complete application for tracking eye movements while reading PDF documents.
 
 Requirements:
-pip install opencv-python numpy PyMuPDF pillow tkinter mediapipe
+pip install opencv-python numpy PyMuPDF pillow tkinter mediapipe requests
 
 Usage:
 python pdf_eye_tracker.py
 """
+
+import os
+os.environ['GLOG_minloglevel'] = '2'  # Suppress MediaPipe INFO logs
 
 import cv2
 import numpy as np
@@ -20,6 +23,8 @@ import queue
 from collections import deque
 import time
 import mediapipe as mp
+import requests  # For calling the API directly
+import json      # For formatting the API call
 
 
 class EyeTracker:
@@ -127,6 +132,18 @@ class PDFEyeTrackingApp:
         self.root = root
         self.root.title("PDF Eye Tracking Reader")
         self.root.geometry("1200x900")
+        
+        # --- API Key for Summarization ---
+        self.API_KEY = "AIzaSyCkBjfTSshMZ-xqA5YT2ET2rn91ECmWwsc"  # <-- PASTE YOUR KEY HERE
+        if self.API_KEY != "AIzaSyCkBjfTSshMZ-xqA5YT2ET2rn91ECmWwsc":
+            print("---------------------------------------------------------")
+            print("--- WARNING --- API_KEY is not set for summarization.")
+            print("--- The summarizer feature will be disabled. ---")
+            print("---------------------------------------------------------")
+            self.can_summarize = False
+        else:
+            self.can_summarize = True
+        # --- END OF BLOCK ---
         
         # Application state
         self.pdf_document = None
@@ -279,7 +296,7 @@ class PDFEyeTrackingApp:
         tk.Button(nav_frame, text="Next ▶", command=self.next_page,
                  bg="#95a5a6", fg="white").pack(side=tk.LEFT, padx=5)
         
-        # Right side - Statistics panel
+        # Right side - Panel
         right_frame = tk.Frame(content_frame, bg="#ecf0f1", width=300)
         right_frame.pack(side=tk.RIGHT, fill=tk.Y, padx=5, pady=5)
         right_frame.pack_propagate(False)
@@ -315,8 +332,6 @@ class PDFEyeTrackingApp:
         self.trail_var = tk.BooleanVar(value=True)
         tk.Checkbutton(settings_frame, text="Show Trail Effect", variable=self.trail_var,
                       bg="#ecf0f1", command=self.toggle_trail).pack(pady=5)
-        
-        # --- REMOVED call to self.update_stats() ---
         
     def on_scrollbar(self, *args):
         self.pdf_canvas.yview(*args)
@@ -631,7 +646,7 @@ class PDFEyeTrackingApp:
     # --- NEW Dwell Detection Handler Function ---
     
     def handle_dwell_detection(self, gaze_point):
-        """Finds and displays text at the gaze point after a dwell."""
+        """Finds, summarizes, and displays text at the gaze point after a dwell."""
         
         # Don't do anything if we don't have a valid ratio or doc
         if not self.pdf_document or self.display_ratio == 0:
@@ -641,7 +656,6 @@ class PDFEyeTrackingApp:
         
         try:
             # 1. Convert from scaled image coordinates to pixmap coordinates
-            # (pdf_x, pdf_y) are absolute coordinates on the scaled image
             pix_x = pdf_x / self.display_ratio
             pix_y = pdf_y / self.display_ratio
             
@@ -662,27 +676,104 @@ class PDFEyeTrackingApp:
                     found_text = text
                     break # Found the first matching block
                     
-            # 4. Display the text in the new text box
-            self.hover_text.delete(1.0, tk.END)
-            self.hover_text.insert(1.0, found_text.strip())
+            # --- START OF MODIFICATION ---
             
-            # 5. Cancel any previous timer to clear the text
-            if self.clear_text_timer:
-                self.root.after_cancel(self.clear_text_timer)
+            # 4. Summarize the found text
+            # We run this in a thread so it doesn't freeze the app
+            if self.can_summarize:
+                threading.Thread(target=self.summarize_and_display, 
+                                 args=(found_text,), 
+                                 daemon=True).start()
+            else:
+                # If summarizer failed, just show the raw text
+                self.hover_text.delete(1.0, tk.END)
+                self.hover_text.insert(1.0, found_text.strip())
                 
-            # 6. Schedule a new timer to clear the text in 15 seconds
-            self.clear_text_timer = self.root.after(15000, self.clear_selected_text)
+                # Start the 15-second clear timer
+                if self.clear_text_timer:
+                    self.root.after_cancel(self.clear_text_timer)
+                self.clear_text_timer = self.root.after(15000, self.clear_selected_text)
+
+            
+            # --- END OF MODIFICATION ---
             
         except Exception as e:
             print(f"Error during dwell detection: {e}")
 
-    # --- NEW Function to clear the text box ---
+    # --- ADD THIS NEW HELPER FUNCTION ---
+    # We need this so the API call doesn't freeze your UI
     
+    def summarize_and_display(self, text):
+        """Helper to run summarizer in a thread and post result to UI."""
+        
+        # This part (API call) can be slow, so it runs in a thread
+        summary = self.summarize_text(text.strip())
+        
+        # This part (updating the UI) MUST run in the main thread
+        def update_ui():
+            self.hover_text.delete(1.0, tk.END)
+            self.hover_text.insert(1.0, summary)
+            
+            if self.clear_text_timer:
+                self.root.after_cancel(self.clear_text_timer)
+            self.clear_text_timer = self.root.after(15000, self.clear_selected_text)
+        
+        # Schedule the UI update
+        self.root.after(0, update_ui)
+
     def clear_selected_text(self):
         """Clears the selected text box."""
         self.hover_text.delete(1.0, tk.END)
         self.clear_text_timer = None
 
+    # --- NEW Function to Summarize Text (using requests) ---
+    
+    def summarize_text(self, text_to_summarize):
+        """Summarizes the given text using the Gemini API via requests."""
+        if not self.can_summarize:
+            return "Error: Summarizer not initialized."
+            
+        if len(text_to_summarize) < 50: # Don't summarize very short text
+            return text_to_summarize # Just return the original
+            
+        # Use a modern model name
+        url = f"https://generativelanguage.googleapis.com/v1/models/gemini-2.5-flash:generateContent?key={self.API_KEY}"        
+        headers = {
+            "Content-Type": "application/json"
+        }
+        
+        data = {
+            "contents": [
+                {
+                    "parts": [
+                        {
+                            "text": f"Summarize the following text in one or two concise sentences:\n\n---\n{text_to_summarize}\n---"
+                        }
+                    ]
+                }
+            ]
+        }
+        
+        try:
+            # Make the API call
+            response = requests.post(url, headers=headers, data=json.dumps(data), timeout=10)
+            
+            # Check for a successful response
+            response.raise_for_status() 
+            
+            # Parse the JSON response
+            result = response.json()
+            summary = result['candidates'][0]['content']['parts'][0]['text']
+            return summary.strip()
+            
+        except requests.exceptions.HTTPError as http_err:
+            print(f"HTTP error occurred: {http_err}")
+            print(f"Response content: {response.text}")
+            return f"Error: API request failed ({response.status_code}). Check your API key or model name."
+        except Exception as e:
+            print(f"Error during summarization: {e}")
+            return "Error generating summary."
+            
     # --- END OF NEW FUNCTIONS ---
 
     
