@@ -162,8 +162,8 @@ class PDFEyeTrackingApp:
         self.root.configure(bg=self.colors['bg_primary'])
         
         # --- API Key for Summarization ---
-        self.API_KEY = "AIzaSyBJDuvBfQ76ONnKC9bgENY_qLKg49YHqDs"  # <-- PASTE YOUR KEY HERE
-        if self.API_KEY == "AIzaSyBJDuvBfQ76ONnKC9bgENY_qLKg49YHqDs": # Check if it's the default
+        self.API_KEY = "Enter your API key here"  # <-- PASTE YOUR KEY HERE
+        if self.API_KEY == "Enter your API key here": # Check if it's the default
             print("---------------------------------------------------------")
             print("--- WARNING --- API_KEY is not set for summarization.")
             print("--- The summarizer feature will be disabled. ---")
